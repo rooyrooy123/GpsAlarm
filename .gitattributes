@@ -1,0 +1,12 @@
+* text=auto eol=lf
+
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+gradlew text eol=lf
+*.vbs text eol=crlf
+*.cs text eol=crlf
+
+*.jar binary
+*.png binary
+*.webp binary
