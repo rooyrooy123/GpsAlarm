@@ -48,10 +48,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.gpsalarm.app.data.AlarmRepository
 import com.gpsalarm.app.data.Prefs
 import com.gpsalarm.app.presence.LocationSource
 import com.gpsalarm.app.presence.WifiMonitor
-import com.gpsalarm.app.schedule.AlarmScheduler
 import com.gpsalarm.app.ui.LocalResumeTick
 import com.gpsalarm.app.ui.Permissions
 import com.gpsalarm.app.ui.components.LocationDisclosureLines
@@ -91,7 +91,7 @@ fun OnboardingScreen(onFinish: () -> Unit) {
             i++
         }
         if (i >= steps.size) {
-            scope.launch { AlarmScheduler.rescheduleAll(ctx) }
+            AlarmRepository.rescheduleNow(ctx)
             onFinish()
         } else index = i
     }

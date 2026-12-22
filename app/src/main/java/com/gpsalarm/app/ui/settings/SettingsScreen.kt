@@ -61,6 +61,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.google.zxing.BarcodeFormat
+import com.gpsalarm.app.data.AlarmRepository
 import com.gpsalarm.app.data.Prefs
 import com.gpsalarm.app.notification.Notifications
 import com.gpsalarm.app.presence.Barometer
@@ -88,7 +89,7 @@ fun SettingsScreen(onBack: () -> Unit, onAbout: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val prefs = remember { Prefs(ctx) }
-    fun resched() = scope.launch { AlarmScheduler.rescheduleAll(ctx) }
+    fun resched() = AlarmRepository.rescheduleNow(ctx)
 
     val snap = remember { prefs.snapshot() }
     var leaving by remember { mutableStateOf<List<Pair<String, String>>?>(null) }
@@ -201,6 +202,22 @@ fun SettingsScreen(onBack: () -> Unit, onAbout: () -> Unit) {
                 format = { if (it == 0) "しない" else "$it 分前" },
                 help = "鳴る時刻のこの時間前に、家にいるかを 1 回確かめます。もう家を出ていたら、その回は鳴らさずに解除します。",
             ) { prefs.gpsBeforeMin = it; resched() }
+            var holdMax by remember { mutableIntStateOf(prefs.holdMaxSec) }
+            Stepper(
+                "外出中かもしれないとき様子を見る", prefs.holdMaxSec, 0..600, 30,
+                format = { if (it == 0) "しない" else "最大 ${durationText(it)}" },
+                help = "鳴る直前に家の Wi-Fi が弱まってきていたら、家を出ている途中かもしれないので、すぐには鳴らさずに様子を見ます。" +
+                    "さらに弱まるたびに少しずつ延ばし、圏外になれば鳴らさずに解除します。弱まるのが止まったら鳴ります。",
+            ) { prefs.holdMaxSec = it; holdMax = it }
+            if (holdMax > 0) {
+                Stepper(
+                    "弱まったとみなす幅", prefs.holdDropDb, 2..20, 1, format = { "$it dB" },
+                    help = "数分前に測った強さから、これだけ下がっていたら様子を見ます。",
+                ) { prefs.holdDropDb = it }
+                Stepper(
+                    "1 回に延ばす時間", prefs.holdStepSec, 10..120, 10, format = { durationText(it) },
+                ) { prefs.holdStepSec = it }
+            }
 
             Divider()
             Section(
@@ -227,6 +244,10 @@ fun SettingsScreen(onBack: () -> Unit, onAbout: () -> Unit) {
             Section("鳴る前の通知")
             Stepper("1 回目", prefs.pre1Min, 0..180, 5, format = { if (it == 0) "なし" else "$it 分前" }) { prefs.pre1Min = it; resched() }
             Stepper("2 回目", prefs.pre2Min, 0..60, 1, format = { if (it == 0) "なし" else "$it 分前" }) { prefs.pre2Min = it; resched() }
+            Stepper(
+                "解除できるのは", prefs.skipLockMin, 0..60, 5, format = { if (it == 0) "いつでも" else "$it 分前まで" },
+                help = "鳴る時刻のこの時間前を過ぎると、通知・一覧・バブルのどこからも、その回をスキップ・オフ・削除できなくなります。寝ぼけて解除して二度寝するのを防ぎます。「いつでも」にすると、鳴る直前まで解除できます。",
+            ) { prefs.skipLockMin = it; resched() }
             BubbleRows(prefs, onChanged = { resched() })
 
             Divider()
@@ -242,6 +263,10 @@ fun SettingsScreen(onBack: () -> Unit, onAbout: () -> Unit) {
                 "家を出るアラームの計算問題", prefs.taskCountLeave, 1..40, 1, format = { "$it 問" },
                 help = "止め方が「家を出る」のアラームで緊急停止したときの問題の数です。",
             ) { prefs.taskCountLeave = it }
+            Stepper(
+                "「今日は休み」の計算問題", prefs.taskCountDayOff, 5..40, 5, format = { "$it 問" },
+                help = "鳴っている画面で「今日は休み」を押したときに解く問題の数です。緊急停止より難しい問題が出ます。",
+            ) { prefs.taskCountDayOff = it }
             Stepper(
                 "手を止めたら鳴るまで", prefs.taskIdleSec, 10..180, 5, format = { "$it 秒" },
                 help = "計算問題の途中で、この時間キーを押さないと再び鳴ります。画面を消したときはすぐ鳴ります。",

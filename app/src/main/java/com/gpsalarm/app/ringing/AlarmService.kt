@@ -22,6 +22,7 @@ import android.util.Log
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import com.gpsalarm.app.data.Alarm
+import com.gpsalarm.app.data.AlarmRepository
 import com.gpsalarm.app.data.AppDatabase
 import com.gpsalarm.app.data.Prefs
 import com.gpsalarm.app.notification.Notifications
@@ -50,6 +51,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 class AlarmService : Service(), SensorEventListener {
     companion object {
+        private const val HOLD_POLL_MS = 3_000L
+        private const val HOLD_FURTHER_DROP_DB = 3
         private const val TAG = "AlarmService"
         const val ACTION_START = "com.gpsalarm.app.START"
         const val ACTION_STOP = "com.gpsalarm.app.STOP"
@@ -231,10 +234,55 @@ class AlarmService : Service(), SensorEventListener {
                 leftHome("鳴る前の確認: ${Presence.reason(wv, gv, bv, lost)}。鳴らさずに解除しました。")
                 return@launch
             }
+            if (useWifi && holdWhileWifiFades()) return@launch
             startTicker()
             ring(null)
             if (useGps) startGpsWatch(20_000)
         }
+    }
+
+    private fun homeRssi(): Int? {
+        val s = wifiState ?: return null
+        if (!s.connected || s.ssid == null || s.ssid != prefs.homeSsid) return null
+        return WifiMonitor.rssi(this)
+    }
+
+    /**
+     * If home Wi-Fi has been fading since a few minutes ago, the user may be walking out,
+     * so hold off ringing. Each further drop extends the hold, up to holdMaxSec.
+     * Returns true when the alarm ended during the hold.
+     */
+    private suspend fun holdWhileWifiFades(): Boolean {
+        val maxMs = prefs.holdMaxSec * 1000L
+        val baseline = prefs.recentRssi ?: return false
+        var ref = homeRssi() ?: return false
+        if (maxMs <= 0 || baseline - ref < prefs.holdDropDb) return false
+        val stepMs = prefs.holdStepSec * 1000L
+        val start = System.currentTimeMillis()
+        var until = start + stepMs
+        var badReads = 0
+        postForeground("アラームの準備中", "家を出ている途中かもしれないので様子を見ています ($baseline → $ref dBm)", fullScreen = false)
+        while (System.currentTimeMillis() < until) {
+            delay(HOLD_POLL_MS)
+            if (state.phase != Phase.CHECKING) return true
+            val wv = wifiVerdictNow()
+            val gv = Presence.gpsVerdict(prefs, lastLoc)
+            val bv = baroNow()
+            val lost = prefs.wifiLostMeansAway
+            val away = wv == Verdict.BAD || Presence.judge(wv, gv, bv, lost) == HomeJudge.AWAY
+            badReads = if (away) badReads + 1 else 0
+            if (badReads >= 2) {
+                leftHome("鳴る直前に家の Wi-Fi が弱まり続け、${Presence.reason(wv, gv, bv, lost)}ため、鳴らさずに解除しました。")
+                return true
+            }
+            val r = homeRssi() ?: continue
+            if (ref - r >= HOLD_FURTHER_DROP_DB) {
+                ref = r
+                until = minOf(System.currentTimeMillis() + stepMs, start + maxMs)
+                postForeground("アラームの準備中", "Wi-Fi がさらに弱まったので様子見を延ばしました ($r dBm)", fullScreen = false)
+            }
+        }
+        return false
     }
 
     private var lastLoc: Location? = null
@@ -341,7 +389,7 @@ class AlarmService : Service(), SensorEventListener {
         sensorOff()
         setState(
             state.copy(
-                phase = Phase.RINGING, problems = emptyList(), solved = 0, deadline = 0,
+                phase = Phase.RINGING, problems = emptyList(), solved = 0, dayOffTask = false, deadline = 0,
                 message = reason ?: ""
             )
         )
@@ -471,20 +519,33 @@ class AlarmService : Service(), SensorEventListener {
     fun startEmergency() {
         val s = state
         if (s.phase == Phase.IDLE || s.phase == Phase.TASK || s.phase == Phase.WATCH) return
+        startTask(RingingStore.makeProblems(if (s.needLeave) prefs.taskCountLeave else prefs.taskCount), dayOff = false)
+        postForeground("緊急停止のタスク中", "手を止めると再び鳴ります", fullScreen = false)
+    }
+
+    fun startDayOffTask() {
+        val s = state
+        if (s.phase == Phase.IDLE || s.phase == Phase.TASK || s.phase == Phase.CHECKING) return
+        startTask(RingingStore.makeProblems(prefs.taskCountDayOff, hard = true), dayOff = true)
+        postForeground("今日を休みにする途中", "手を止めると再び鳴ります", fullScreen = false)
+    }
+
+    private fun startTask(problems: List<Problem>, dayOff: Boolean) {
         sound.stop()
+        sensorOff()
         val now = System.currentTimeMillis()
         lastInteract = now
         screenOffSince = 0
         setState(
-            s.copy(
+            state.copy(
                 phase = Phase.TASK,
-                problems = RingingStore.makeProblems(if (s.needLeave) prefs.taskCountLeave else prefs.taskCount),
+                problems = problems,
                 solved = 0,
+                dayOffTask = dayOff,
                 deadline = now + prefs.taskIdleSec * 1000L,
                 message = ""
             )
         )
-        postForeground("緊急停止のタスク中", "手を止めると再び鳴ります", fullScreen = false)
     }
 
     fun taskPing() {
@@ -535,10 +596,6 @@ class AlarmService : Service(), SensorEventListener {
         }
     }
 
-    fun onDayOff() {
-        if (state.phase != Phase.IDLE) finish("今日は休みにしました。アラームを止めます")
-    }
-
     fun answer(value: Int): Boolean {
         val s = state
         if (s.phase != Phase.TASK) return false
@@ -546,17 +603,26 @@ class AlarmService : Service(), SensorEventListener {
         val p = s.problems.getOrNull(s.solved) ?: return false
         if (value != p.answer) {
             val list = s.problems.toMutableList()
-            list[s.solved] = RingingStore.makeProblem()
+            list[s.solved] = RingingStore.makeProblem(hard = s.dayOffTask)
             setState(state.copy(problems = list, message = "ちがいます。別の問題に変えました"))
             return false
         }
         val solved = s.solved + 1
         if (solved >= s.problems.size) {
-            startWatch()
+            if (s.dayOffTask) finishAsDayOff() else startWatch()
         } else {
             setState(state.copy(solved = solved, message = ""))
         }
         return true
+    }
+
+    private fun finishAsDayOff() {
+        if (state.test) {
+            finish("テストなので、今日は休みにしていません")
+            return
+        }
+        AlarmRepository.dayOffNow(this, includeLocked = true)
+        finish("今日は休みにしました")
     }
 
     private fun startWatch() {

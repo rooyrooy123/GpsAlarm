@@ -7,6 +7,7 @@ import android.media.AudioAttributes
 import android.media.AudioTrack
 import android.media.RingtoneManager
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -68,6 +69,7 @@ import com.gpsalarm.app.data.AppDatabase
 import com.gpsalarm.app.data.Prefs
 import com.gpsalarm.app.ringing.AlarmService
 import com.gpsalarm.app.ringing.Tones
+import com.gpsalarm.app.schedule.SkipLock
 import com.gpsalarm.app.ui.components.DayDots
 import com.gpsalarm.app.ui.components.HelpLabel
 import com.gpsalarm.app.ui.components.Missing
@@ -101,6 +103,7 @@ private fun defaultDaysFor(filter: String): Int = when (filter) {
 private fun EditForm(initial: Alarm, onDone: () -> Unit, onOpenSettings: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+
     val prefs = remember { Prefs(ctx) }
     val time = rememberTimePickerState(initialHour = initial.hour, initialMinute = initial.minute, is24Hour = true)
     var days by remember { mutableStateOf(initial.days) }
@@ -120,6 +123,18 @@ private fun EditForm(initial: Alarm, onDone: () -> Unit, onOpenSettings: () -> U
         enabled = true,
         skipTimes = if (time.hour == initial.hour && time.minute == initial.minute && days == initial.days) initial.skipTimes else "",
     ).withStopMethod(stop)
+
+    fun saveAndClose(then: (Alarm) -> Unit = {}) {
+        scope.launch {
+            val saved = AlarmRepository.saveByUser(ctx, current())
+            if (saved == null) {
+                Toast.makeText(ctx, SkipLock.message(ctx), Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            then(saved)
+            onDone()
+        }
+    }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         if (r.resultCode == Activity.RESULT_OK) {
@@ -182,7 +197,7 @@ private fun EditForm(initial: Alarm, onDone: () -> Unit, onOpenSettings: () -> U
             confirmButton = {
                 TextButton(onClick = {
                     leaving = null
-                    scope.launch { AlarmRepository.save(ctx, current()); onDone() }
+                    saveAndClose()
                 }) { Text("保存する") }
             },
             dismissButton = {
@@ -202,7 +217,7 @@ private fun EditForm(initial: Alarm, onDone: () -> Unit, onOpenSettings: () -> U
                     IconButton(onClick = { tryLeave() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "戻る") }
                 },
                 actions = {
-                    TextButton(onClick = { scope.launch { AlarmRepository.save(ctx, current()); onDone() } }) { Text("保存する") }
+                    TextButton(onClick = { saveAndClose() }) { Text("保存する") }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
             )
@@ -326,7 +341,7 @@ private fun EditForm(initial: Alarm, onDone: () -> Unit, onOpenSettings: () -> U
 
             Spacer(Modifier.height(8.dp))
             Button(
-                onClick = { scope.launch { AlarmRepository.save(ctx, current()); onDone() } },
+                onClick = { saveAndClose() },
                 modifier = Modifier.fillMaxWidth().height(52.dp),
             ) { Text("保存する") }
             OutlinedButton(
@@ -340,11 +355,7 @@ private fun EditForm(initial: Alarm, onDone: () -> Unit, onOpenSettings: () -> U
             OutlinedButton(
                 onClick = {
                     stopPreview()
-                    scope.launch {
-                        val saved = AlarmRepository.save(ctx, current())
-                        AlarmService.start(ctx, saved.id, System.currentTimeMillis(), test = true)
-                        onDone()
-                    }
+                    saveAndClose { saved -> AlarmService.start(ctx, saved.id, System.currentTimeMillis(), test = true) }
                 },
                 modifier = Modifier.fillMaxWidth().height(48.dp),
             ) { Text("保存して今すぐ鳴らす") }
@@ -359,7 +370,7 @@ private fun EditForm(initial: Alarm, onDone: () -> Unit, onOpenSettings: () -> U
             confirmButton = {
                 TextButton(onClick = {
                     afterTest = false
-                    scope.launch { AlarmRepository.save(ctx, current()); onDone() }
+                    saveAndClose()
                 }) { Text("保存する") }
             },
             dismissButton = { TextButton(onClick = { afterTest = false }) { Text("編集に戻る") } },

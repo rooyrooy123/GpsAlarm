@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 
 $AppName = 'GPS目覚まし PC スピーカー'
-$Version = '1.0.0'
+$Version = '1.1.0'
 $InstallDir = Join-Path $env:LOCALAPPDATA 'Programs\GpsAlarmSpeaker'
 $StartupLink = Join-Path ([Environment]::GetFolderPath('Startup')) "$AppName.lnk"
 $MenuDir = Join-Path ([Environment]::GetFolderPath('Programs')) 'GPS目覚まし'

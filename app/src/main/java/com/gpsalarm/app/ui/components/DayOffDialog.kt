@@ -28,18 +28,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.gpsalarm.app.data.AlarmRepository
+import com.gpsalarm.app.schedule.SkipLock
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.delay
 
 @Composable
-fun DayOffDialog(onConfirm: () -> Unit, onDismiss: () -> Unit, ringing: Boolean = false) {
+fun DayOffDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
     var checked by remember { mutableStateOf(false) }
     var wait by remember { mutableIntStateOf(5) }
     val ctx = LocalContext.current
     var restCount by remember { mutableStateOf<Int?>(null) }
-    LaunchedEffect(Unit) { restCount = com.gpsalarm.app.data.AlarmRepository.countRestOfToday(ctx) }
+    var lockedCount by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        restCount = AlarmRepository.countRestOfToday(ctx)
+        lockedCount = AlarmRepository.countLockedToday(ctx)
+    }
     LaunchedEffect(Unit) {
         while (wait > 0) { delay(1000); wait-- }
     }
@@ -51,9 +57,11 @@ fun DayOffDialog(onConfirm: () -> Unit, onDismiss: () -> Unit, ringing: Boolean 
         title = { Text("$today は休み？") },
         text = {
             Column {
-                if (ringing) Text("鳴っているアラームを止めます。", color = MaterialTheme.colorScheme.error)
                 restCount?.let { n ->
                     if (n > 0) Text("今日このあとのアラーム $n 件も鳴らなくなります。", color = MaterialTheme.colorScheme.error)
+                }
+                if (lockedCount > 0) {
+                    Text("鳴る ${SkipLock.minutes(ctx)} 分前を過ぎた $lockedCount 件は、そのまま鳴ります。")
                 }
                 Text("今日いっぱい、二度寝しても再び鳴りません。", color = MaterialTheme.colorScheme.error)
                 Spacer(Modifier.height(16.dp))

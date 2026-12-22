@@ -2,13 +2,14 @@ package com.gpsalarm.app.data
 
 import android.content.Context
 import com.gpsalarm.app.notification.Notifications
-import com.gpsalarm.app.ringing.AlarmService
 import com.gpsalarm.app.schedule.AlarmScheduler
 import com.gpsalarm.app.schedule.AlarmTime
+import com.gpsalarm.app.schedule.SkipLock
 import java.time.LocalDate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 object AlarmRepository {
@@ -57,12 +58,26 @@ object AlarmRepository {
     suspend fun duplicate(context: Context, alarm: Alarm): Alarm =
         save(context, alarm.copy(id = 0, skipTimes = "", label = alarm.label))
 
+    /** Saves a change made by hand, unless it would drop an occurrence that is already locked. */
+    suspend fun saveByUser(context: Context, alarm: Alarm): Alarm? {
+        val old = if (alarm.id != 0L) dao(context).get(alarm.id) else null
+        if (SkipLock.blocksChange(context, old, alarm)) return null
+        return save(context, alarm)
+    }
+
+    suspend fun deleteByUser(context: Context, alarm: Alarm): Boolean {
+        if (SkipLock.blocksChange(context, dao(context).get(alarm.id), null)) return false
+        delete(context, alarm)
+        return true
+    }
+
     suspend fun toggleSkipNext(context: Context, alarm: Alarm): String {
         if (AlarmTime.hasFutureSkip(alarm)) {
             val now = System.currentTimeMillis()
             save(context, alarm.withSkips(alarm.skipSet().filter { it <= now }))
             return "スキップを取り消しました"
         }
+        if (SkipLock.lockedOccurrence(context, alarm) != null) return SkipLock.message(context)
         if (alarm.isOneShot()) {
             save(context, alarm.copy(enabled = false))
             return if (alarm.onceFrom != 0L) "使い捨ての 1 回だけを取りやめました" else "1回だけのアラームなのでオフにしました"
@@ -73,6 +88,12 @@ object AlarmRepository {
         return "${AlarmTime.format(next)} をスキップします"
     }
 
+    suspend fun skipOccurrenceByUser(context: Context, id: Long, at: Long): Boolean {
+        if (SkipLock.isLocked(context, at)) return false
+        skipOccurrence(context, id, at)
+        return true
+    }
+
     suspend fun skipOccurrence(context: Context, id: Long, at: Long) {
         val a = dao(context).get(id) ?: return
         if (a.isOneShot()) save(context, a.copy(enabled = false))
@@ -80,34 +101,44 @@ object AlarmRepository {
         Notifications.cancelPre(context, id)
     }
 
-    suspend fun skipDay(context: Context, date: LocalDate): Int {
+    data class DaySkip(val skipped: Int, val locked: Int)
+
+    suspend fun skipDay(context: Context, date: LocalDate): DaySkip {
         val now = System.currentTimeMillis()
         var n = 0
+        var locked = 0
         for (a in dao(context).getAll()) {
             if (!a.enabled) continue
             if (a.isOneShot()) {
                 val t = AlarmTime.nextTrigger(a) ?: continue
-                if (AlarmTime.dateOf(t) == date) {
-                    save(context, a.copy(enabled = false)); n++
-                }
+                if (AlarmTime.dateOf(t) != date) continue
+                if (SkipLock.isLocked(context, t, now)) { locked++; continue }
+                save(context, a.copy(enabled = false)); n++
                 continue
             }
             val t = AlarmTime.onDate(a, date) ?: continue
             if (t <= now || t in a.skipSet()) continue
+            if (SkipLock.isLocked(context, t, now)) { locked++; continue }
             save(context, a.withSkips(a.skipSet() + t))
             Notifications.cancelPre(context, a.id)
             n++
         }
-        return n
+        return DaySkip(n, locked)
     }
 
     private val bg = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    fun dayOffNow(context: Context) {
+    fun rescheduleNow(context: Context) {
         val app = context.applicationContext
-        com.gpsalarm.app.data.Prefs(app).dayOffDate = AlarmTime.today().toString()
-        AlarmService.current?.onDayOff()
-        bg.launch { applyDayOff(app) }
+        bg.launch { AlarmScheduler.rescheduleAll(app) }
+    }
+
+    fun dayOffNow(context: Context, includeLocked: Boolean = false) {
+        val app = context.applicationContext
+        val prefs = Prefs(app)
+        if (!prefs.dayOffToday()) prefs.dayOffSkips = ""
+        prefs.dayOffDate = AlarmTime.today().toString()
+        bg.launch { applyDayOff(app, includeLocked) }
     }
 
     fun undoDayOffNow(context: Context) {
@@ -120,38 +151,45 @@ object AlarmRepository {
         val today = AlarmTime.today()
         return dao(context).getAll().count { a ->
             if (!a.enabled) return@count false
-            if (a.isOneShot()) AlarmTime.nextTrigger(a)?.let { AlarmTime.dateOf(it) == today } == true
-            else AlarmTime.onDate(a, today)?.let { it > now && it !in a.skipSet() } == true
+            val t = if (a.isOneShot()) AlarmTime.nextTrigger(a)?.takeIf { AlarmTime.dateOf(it) == today }
+            else AlarmTime.onDate(a, today)?.takeIf { it > now && it !in a.skipSet() }
+            t != null && !SkipLock.isLocked(context, t, now)
         }
     }
 
-    suspend fun applyDayOff(context: Context): Int {
-        val prefs = com.gpsalarm.app.data.Prefs(context)
-        prefs.dayOffDate = AlarmTime.today().toString()
+    suspend fun countLockedToday(context: Context): Int {
+        val today = AlarmTime.today()
+        return dao(context).getAll().count { a ->
+            a.enabled && SkipLock.lockedOccurrence(context, a)?.let { AlarmTime.dateOf(it) == today } == true
+        }
+    }
+
+    private suspend fun applyDayOff(context: Context, includeLocked: Boolean) {
+        val prefs = Prefs(context)
         val now = System.currentTimeMillis()
         val today = AlarmTime.today()
-        val records = mutableListOf<String>()
+        val records = prefs.dayOffSkips.split(',').filter { it.isNotBlank() }.toMutableList()
+        fun locked(t: Long) = !includeLocked && SkipLock.isLocked(context, t, now)
         for (a in dao(context).getAll()) {
             if (!a.enabled) continue
             if (a.isOneShot()) {
                 val t = AlarmTime.nextTrigger(a) ?: continue
-                if (AlarmTime.dateOf(t) != today) continue
+                if (AlarmTime.dateOf(t) != today || locked(t)) continue
                 records += if (a.onceFrom != 0L) "once:${a.onceFrom}" else "off:${a.id}"
                 save(context, a.copy(enabled = false))
             } else {
                 val t = AlarmTime.onDate(a, today) ?: continue
-                if (t <= now || t in a.skipSet()) continue
+                if (t <= now || t in a.skipSet() || locked(t)) continue
                 save(context, a.withSkips(a.skipSet() + t))
                 records += "skip:${a.id}:$t"
             }
             Notifications.cancelBefore(context, a.id)
         }
         prefs.dayOffSkips = records.joinToString(",")
-        return records.size
     }
 
     suspend fun undoDayOff(context: Context) {
-        val prefs = com.gpsalarm.app.data.Prefs(context)
+        val prefs = Prefs(context)
         val wasToday = prefs.dayOffToday()
         val records = prefs.dayOffSkips.split(',').filter { it.isNotBlank() }
         prefs.dayOffDate = null
@@ -184,7 +222,7 @@ object AlarmRepository {
         val a = dao(context).get(id) ?: return
         if (a.onceFrom != 0L) {
             AlarmScheduler.cancel(context, id)
-            kotlinx.coroutines.delay(5_000)
+            delay(5_000)
             delete(context, a)
             return
         }

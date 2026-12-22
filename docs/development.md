@@ -27,10 +27,10 @@
 
    ```powershell
    .\gradlew.bat lint assembleRelease
-   .\windows\build.ps1 -Version 1.0.0
+   .\windows\build.ps1 -Version 1.1.0
    ```
 
-4. `app/build/outputs/apk/release/app-release.apk` を `GpsAlarm-1.0.0.apk` に、`windows/dist/GpsAlarmSpeaker-1.0.0-windows.exe` はそのまま、GitHub の Release に添付します
+4. `app/build/outputs/apk/release/app-release.apk` を `GpsAlarm-1.1.0.apk` に、`windows/dist/GpsAlarmSpeaker-1.1.0-windows.exe` はそのまま、GitHub の Release に添付します
 
 デバッグ版とリリース版は署名が違うため、上書きインストールはできません。デバッグ版を消してから入れてください (アラームは消えます)。
 
@@ -38,14 +38,14 @@
 
 ```
 app/src/main/java/com/gpsalarm/app/
-├── data/          Room (Alarm, AlarmDao, AppDatabase), AlarmRepository, Prefs (SharedPreferences)
-├── schedule/      AlarmManager への登録と、次に鳴る時刻の計算
+├── data/          Room (Alarm, AlarmDao, AppDatabase), AlarmRepository, ReservedDays (休みの予約), Prefs (SharedPreferences)
+├── schedule/      AlarmManager への登録と、次に鳴る時刻の計算、直前の解除を防ぐ SkipLock
 ├── ringing/       鳴動の前景サービス、音の再生、画面と共有する状態
 ├── presence/      在宅判定 (Wi-Fi・GPS・気圧)
 ├── pc/            PC スピーカーとの通信と、鳴らせるかの事前確認
 ├── notification/  通知チャンネルと通知
 ├── receiver/      アラーム・起動・ネットワーク変化・通知ボタンの受信
-└── ui/            Compose の画面 (一覧・編集・設定・鳴動・初回案内・このアプリについて)
+└── ui/            Compose の画面 (一覧・編集・休みの予約・設定・鳴動・初回案内・このアプリについて)
 
 windows/
 ├── src/           PC 側の本体 (PowerShell + C#)
@@ -57,7 +57,7 @@ windows/
 
 1. `AlarmScheduler` が次に鳴る時刻を `setAlarmClock` で登録し、事前通知とバブル用に `setExactAndAllowWhileIdle` を登録します
 2. 時刻になると `AlarmReceiver` が `AlarmService` (前景サービス) を起動します
-3. `AlarmService` が `Presence.judge` で在宅を判定し、家にいれば `AlarmSoundPlayer` で鳴らし、`RingingActivity` を全画面通知で出します
+3. `AlarmService` が `Presence.judge` で在宅を判定し、家にいれば (Wi-Fi が弱まっている途中なら少し待ってから) `AlarmSoundPlayer` で鳴らし、`RingingActivity` を全画面通知で出します
 4. 止め方 (停止・QR・家を出る・緊急停止) と二度寝の見張りは `AlarmService` が管理し、状態は `RingingStore` 経由で画面に流します
 
 ### 在宅判定

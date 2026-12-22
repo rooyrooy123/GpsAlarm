@@ -6,7 +6,7 @@ import androidx.core.content.edit
 import java.time.LocalDate
 
 class Prefs(context: Context) {
-    private val volatileKeys = setOf("listFilter", "onboarded", "noClassDate", "noClassSkips", "onPcWifi", "homePressure", "homePressureAt")
+    private val volatileKeys = setOf("listFilter", "onboarded", "noClassDate", "noClassSkips", "onPcWifi", "homePressure", "homePressureAt", "recentRssi", "recentRssiAt", "skipDates")
 
     private val sp: SharedPreferences =
         context.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
@@ -22,6 +22,30 @@ class Prefs(context: Context) {
     var pre1Min: Int
         get() = sp.getInt("pre1Min", 30)
         set(v) = sp.edit { putInt("pre1Min", v) }
+
+    var holdMaxSec: Int
+        get() = sp.getInt("holdMaxSec", 180)
+        set(v) = sp.edit { putInt("holdMaxSec", v) }
+
+    var holdDropDb: Int
+        get() = sp.getInt("holdDropDb", 4)
+        set(v) = sp.edit { putInt("holdDropDb", v) }
+
+    var holdStepSec: Int
+        get() = sp.getInt("holdStepSec", 30)
+        set(v) = sp.edit { putInt("holdStepSec", v) }
+
+    var recentRssi: Int?
+        get() = sp.getInt("recentRssi", 0).takeIf { it != 0 && System.currentTimeMillis() - sp.getLong("recentRssiAt", 0) < 20 * 60_000L }
+        set(v) = sp.edit { if (v == null) remove("recentRssi") else putInt("recentRssi", v); putLong("recentRssiAt", System.currentTimeMillis()) }
+
+    var skipDates: Set<LocalDate>
+        get() = sp.getString("skipDates", "").orEmpty().split(',').mapNotNull { runCatching { LocalDate.parse(it) }.getOrNull() }.toSet()
+        set(v) = sp.edit { putString("skipDates", v.sorted().joinToString(",")) }
+
+    var skipLockMin: Int
+        get() = sp.getInt("skipLockMin", 20)
+        set(v) = sp.edit { putInt("skipLockMin", v) }
 
     var pre2Min: Int
         get() = sp.getInt("pre2Min", 3)
@@ -103,6 +127,10 @@ class Prefs(context: Context) {
     var dayOffSkips: String
         get() = sp.getString("noClassSkips", "") ?: ""
         set(v) = sp.edit { putString("noClassSkips", v) }
+
+    var taskCountDayOff: Int
+        get() = sp.getInt("taskCountDayOff", 15)
+        set(v) = sp.edit { putInt("taskCountDayOff", v) }
 
     var taskCountLeave: Int
         get() = sp.getInt("taskCountLeave", 20)

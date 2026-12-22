@@ -45,6 +45,7 @@ import com.gpsalarm.app.ui.about.AboutScreen
 import com.gpsalarm.app.ui.edit.AlarmEditScreen
 import com.gpsalarm.app.ui.list.AlarmListScreen
 import com.gpsalarm.app.ui.onboarding.OnboardingScreen
+import com.gpsalarm.app.ui.reserve.SkipCalendarScreen
 import com.gpsalarm.app.ui.ringing.RingingActivity
 import com.gpsalarm.app.ui.settings.SettingsScreen
 import com.gpsalarm.app.ui.theme.AppTheme
@@ -96,7 +97,7 @@ private fun Locked() {
     }
 }
 
-private enum class Screen { List, Edit, Settings, About }
+private enum class Screen { List, Edit, Settings, About, Reserve }
 
 @Composable
 private fun AppNav() {
@@ -124,9 +125,11 @@ private fun AppNav() {
             onAbout = { screen = Screen.About },
         )
         Screen.About -> AboutScreen(onBack = { screen = Screen.Settings })
+        Screen.Reserve -> SkipCalendarScreen(onBack = { screen = Screen.List })
         Screen.List -> AlarmListScreen(
             onEdit = { id -> editId = id; screen = Screen.Edit },
             onSettings = { screen = Screen.Settings },
+            onReserve = { screen = Screen.Reserve },
         )
     }
 }

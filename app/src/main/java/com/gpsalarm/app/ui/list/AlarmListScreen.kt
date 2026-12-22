@@ -1,5 +1,6 @@
 package com.gpsalarm.app.ui.list
 
+import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -22,14 +23,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.EventBusy
-import androidx.compose.material.icons.filled.Weekend
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.Weekend
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
@@ -67,7 +69,9 @@ import com.gpsalarm.app.data.Alarm
 import com.gpsalarm.app.data.AlarmRepository
 import com.gpsalarm.app.data.AppDatabase
 import com.gpsalarm.app.data.Prefs
+import com.gpsalarm.app.data.ReservedDays
 import com.gpsalarm.app.schedule.AlarmTime
+import com.gpsalarm.app.schedule.SkipLock
 import com.gpsalarm.app.ui.LocalResumeTick
 import com.gpsalarm.app.ui.Permissions
 import com.gpsalarm.app.ui.components.DayDots
@@ -86,7 +90,7 @@ private const val FILTER_ONCE = "once"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AlarmListScreen(onEdit: (Long) -> Unit, onSettings: () -> Unit) {
+fun AlarmListScreen(onEdit: (Long) -> Unit, onSettings: () -> Unit, onReserve: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val alarms by remember { AppDatabase.get(ctx).alarmDao().observeAll() }
@@ -105,6 +109,7 @@ fun AlarmListScreen(onEdit: (Long) -> Unit, onSettings: () -> Unit) {
     var selected by remember { mutableStateOf(setOf<Long>()) }
     var selecting by remember { mutableStateOf(false) }
     val sel = selected intersect alarms.map { it.id }.toSet()
+    val reserved by ReservedDays.flow.collectAsStateWithLifecycle()
 
     fun toast(s: String) = Toast.makeText(ctx, s, Toast.LENGTH_LONG).show()
     fun endSelect() { selecting = false; selected = emptySet() }
@@ -204,8 +209,7 @@ fun AlarmListScreen(onEdit: (Long) -> Unit, onSettings: () -> Unit) {
                         AssistChip(
                             onClick = {
                                 scope.launch {
-                                    val n = AlarmRepository.skipDay(ctx, AlarmTime.today())
-                                    toast(if (n == 0) "今日これから鳴るアラームはありません" else "今日の $n 件をスキップしました")
+                                    toast(skipDayMessage(ctx, "今日", AlarmRepository.skipDay(ctx, AlarmTime.today())))
                                 }
                             },
                             label = { Text("今日をスキップ") },
@@ -214,12 +218,16 @@ fun AlarmListScreen(onEdit: (Long) -> Unit, onSettings: () -> Unit) {
                         AssistChip(
                             onClick = {
                                 scope.launch {
-                                    val n = AlarmRepository.skipDay(ctx, AlarmTime.today().plusDays(1))
-                                    toast(if (n == 0) "明日鳴るアラームはありません" else "明日の $n 件をスキップしました")
+                                    toast(skipDayMessage(ctx, "明日", AlarmRepository.skipDay(ctx, AlarmTime.today().plusDays(1))))
                                 }
                             },
                             label = { Text("明日をスキップ") },
                             leadingIcon = { Icon(Icons.Default.EventBusy, contentDescription = null, Modifier.size(18.dp)) },
+                        )
+                        AssistChip(
+                            onClick = onReserve,
+                            label = { Text(if (reserved.isEmpty()) "休みを予約" else "休みを予約 (${reserved.size}日)") },
+                            leadingIcon = { Icon(Icons.Default.CalendarMonth, contentDescription = null, Modifier.size(18.dp)) },
                         )
                         if (dayOff) {
                             AssistChip(
@@ -260,7 +268,11 @@ fun AlarmListScreen(onEdit: (Long) -> Unit, onSettings: () -> Unit) {
                     checked = a.id in sel,
                     onClick = { if (selecting) toggleSel(a.id) else onEdit(a.id) },
                     onLongClick = { selecting = true; toggleSel(a.id) },
-                    onToggle = { on -> scope.launch { AlarmRepository.save(ctx, a.copy(enabled = on)) } },
+                    onToggle = { on ->
+                        scope.launch {
+                            if (AlarmRepository.saveByUser(ctx, a.copy(enabled = on)) == null) toast(SkipLock.message(ctx))
+                        }
+                    },
                     onSkip = { scope.launch { toast(AlarmRepository.toggleSkipNext(ctx, a)) } },
                     onCopy = { scope.launch { AlarmRepository.duplicate(ctx, a); toast("コピーしました") } },
                     onDelete = { toDelete = a },
@@ -285,7 +297,10 @@ fun AlarmListScreen(onEdit: (Long) -> Unit, onSettings: () -> Unit) {
             onDismissRequest = { toDelete = null },
             title = { Text("${a.timeText()} を削除") },
             confirmButton = {
-                TextButton(onClick = { scope.launch { AlarmRepository.delete(ctx, a) }; toDelete = null }) { Text("削除") }
+                TextButton(onClick = {
+                    scope.launch { if (!AlarmRepository.deleteByUser(ctx, a)) toast(SkipLock.message(ctx)) }
+                    toDelete = null
+                }) { Text("削除") }
             },
             dismissButton = { TextButton(onClick = { toDelete = null }) { Text("キャンセル") } },
         )
@@ -404,5 +419,14 @@ private fun PermissionBanner(onSettings: () -> Unit) {
             Text("${missing.joinToString("、")}が未許可", Modifier.weight(1f), fontWeight = FontWeight.Medium)
             TextButton(onClick = onSettings) { Text("許可する") }
         }
+    }
+}
+
+private fun skipDayMessage(context: Context, day: String, r: AlarmRepository.DaySkip): String {
+    val locked = if (r.locked > 0) "\n鳴る ${SkipLock.minutes(context)} 分前を過ぎた ${r.locked} 件はそのまま鳴ります" else ""
+    return when {
+        r.skipped > 0 -> "${day}の ${r.skipped} 件をスキップしました$locked"
+        r.locked > 0 -> "${day}のアラームは解除できる時間を過ぎています$locked"
+        else -> "${day}これから鳴るアラームはありません"
     }
 }

@@ -6,6 +6,7 @@ import android.content.Intent
 import com.gpsalarm.app.data.AlarmRepository
 import com.gpsalarm.app.data.AppDatabase
 import com.gpsalarm.app.data.Prefs
+import com.gpsalarm.app.data.ReservedDays
 import com.gpsalarm.app.notification.Notifications
 import com.gpsalarm.app.pc.PcReadiness
 import com.gpsalarm.app.pc.PcSpeakerClient
@@ -15,9 +16,11 @@ import com.gpsalarm.app.presence.LocationSource
 import com.gpsalarm.app.presence.Presence
 import com.gpsalarm.app.presence.Verdict
 import com.gpsalarm.app.presence.WifiMonitor
+import com.gpsalarm.app.presence.WifiState
 import com.gpsalarm.app.ringing.AlarmService
 import com.gpsalarm.app.schedule.AlarmScheduler
 import com.gpsalarm.app.schedule.AlarmTime
+import com.gpsalarm.app.schedule.SkipLock
 
 class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -28,6 +31,20 @@ class AlarmReceiver : BroadcastReceiver() {
             launchAsync {
                 PcReadiness.pcCheck(context)
                 AlarmScheduler.schedulePcCheck(context)
+            }
+            return
+        }
+        if (kind == AlarmScheduler.KIND_RESERVED) {
+            launchAsync {
+                val tomorrow = AlarmTime.today().plusDays(1)
+                val run = ReservedDays.runs(ReservedDays.current).firstOrNull { tomorrow in it }
+                if (run != null) {
+                    val alarms = AppDatabase.get(context).alarmDao().getAll()
+                    val count = generateSequence(run.start) { it.plusDays(1) }.takeWhile { it <= run.endInclusive }
+                        .sumOf { ReservedDays.alarmsOn(alarms, it).size }
+                    if (count > 0) Notifications.showReservedNotice(context, run, count)
+                }
+                AlarmScheduler.scheduleReservedNotice(context)
             }
             return
         }
@@ -47,6 +64,18 @@ class AlarmReceiver : BroadcastReceiver() {
                 gpsPreCheck(context, id, at)
                 return@launchAsync
             }
+            if (kind == AlarmScheduler.KIND_SAMPLE) {
+                val prefs = Prefs(context)
+                val s = WifiMonitor.currentState(context)
+                recordHomeRssi(prefs, s, if (s?.connected == true) WifiMonitor.rssi(context) else null)
+                return@launchAsync
+            }
+            if (kind == AlarmScheduler.KIND_LOCK) {
+                if (Notifications.isPreShown(context, id)) {
+                    Notifications.showPre(context, id, at, alarm.label, soon = false, lockAt = lockAt(context, at), silent = true)
+                }
+                return@launchAsync
+            }
             val watchHome = alarm.gpsAutoDismiss || alarm.untilLeave
             if (watchHome && judgeNow(context, 10_000).first == HomeJudge.AWAY) return@launchAsync
             if (kind == AlarmScheduler.KIND_PRE1 && PcReadiness.usesPc(alarm)) {
@@ -54,18 +83,25 @@ class AlarmReceiver : BroadcastReceiver() {
                 if (!c.ok) Notifications.showPcWarning(context, listOf(at), c.reason)
             }
             when (kind) {
-                AlarmScheduler.KIND_PRE1 -> Notifications.showPre(context, id, at, alarm.label, soon = false)
-                AlarmScheduler.KIND_PRE2 -> Notifications.showPre(context, id, at, alarm.label, soon = true)
-                AlarmScheduler.KIND_BUBBLE -> Notifications.showBubble(context, id, at, alarm.label)
+                AlarmScheduler.KIND_PRE1 -> Notifications.showPre(context, id, at, alarm.label, soon = false, lockAt = lockAt(context, at))
+                AlarmScheduler.KIND_PRE2 -> Notifications.showPre(context, id, at, alarm.label, soon = true, lockAt = lockAt(context, at))
+                AlarmScheduler.KIND_BUBBLE -> Notifications.showBubble(context, id, at, alarm.label, SkipLock.isLocked(context, at))
             }
         }
     }
+
+    private fun recordHomeRssi(prefs: Prefs, s: WifiState?, rssi: Int?) {
+        if (rssi != null && s?.connected == true && s.ssid != null && s.ssid == prefs.homeSsid) prefs.recentRssi = rssi
+    }
+
+    private fun lockAt(context: Context, at: Long): Long = at - Prefs(context).skipLockMin * 60_000L
 
     private suspend fun judgeNow(context: Context, gpsTimeoutMs: Long): Pair<HomeJudge, String> {
         val prefs = Prefs(context)
         if (!prefs.homeSet && prefs.homeSsid.isNullOrEmpty()) return HomeJudge.UNKNOWN to ""
         val s = if (!prefs.homeSsid.isNullOrEmpty()) WifiMonitor.currentState(context) else null
         val rssi = if (s?.connected == true) WifiMonitor.rssi(context) else null
+        recordHomeRssi(prefs, s, rssi)
         val loc = if (prefs.homeSet) LocationSource.current(context, gpsTimeoutMs, maxAgeMs = 60_000) else null
         val wv = Presence.wifiVerdict(context, prefs, s, rssi)
         val gv = Presence.gpsVerdict(prefs, loc)

@@ -1,6 +1,6 @@
 ﻿# Builds dist\GpsAlarmSpeaker-<version>-windows.exe with IExpress (bundled with Windows).
 # The exe name avoids "setup"/"install" so Windows does not auto-elevate it.
-param([string]$Version = '1.0.0')
+param([string]$Version = '1.1.0')
 
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot

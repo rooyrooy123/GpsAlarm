@@ -14,11 +14,14 @@ import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import com.gpsalarm.app.R
+import com.gpsalarm.app.data.ReservedDays
 import com.gpsalarm.app.receiver.ActionReceiver
 import com.gpsalarm.app.schedule.AlarmScheduler
 import com.gpsalarm.app.schedule.AlarmTime
 import com.gpsalarm.app.ui.MainActivity
+import com.gpsalarm.app.ui.bubble.BubbleActivity
 import com.gpsalarm.app.ui.ringing.RingingActivity
+import java.time.LocalDate
 
 object Notifications {
     const val CH_RING = "ring"
@@ -77,7 +80,7 @@ object Notifications {
         Intent(Settings.ACTION_APP_NOTIFICATION_BUBBLE_SETTINGS)
             .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
 
-    fun showBubble(context: Context, alarmId: Long, at: Long, label: String) {
+    fun showBubble(context: Context, alarmId: Long, at: Long, label: String, locked: Boolean) {
         val person = Person.Builder()
             .setName("アラーム")
             .setIcon(IconCompat.createWithResource(context, R.mipmap.ic_launcher))
@@ -94,7 +97,7 @@ object Notifications {
 
         val bubbleIntent = PendingIntent.getActivity(
             context, bubbleId(alarmId),
-            Intent(context, com.gpsalarm.app.ui.bubble.BubbleActivity::class.java)
+            Intent(context, BubbleActivity::class.java)
                 .setData(Uri.parse("gpsalarm://bubble/$alarmId/$at"))
                 .putExtra(AlarmScheduler.EXTRA_ID, alarmId)
                 .putExtra(AlarmScheduler.EXTRA_AT, at),
@@ -106,7 +109,7 @@ object Notifications {
             IconCompat.createWithResource(context, R.mipmap.ic_launcher),
         ).setDesiredHeight(260).setAutoExpandBubble(false).setSuppressNotification(true).build()
 
-        val n = NotificationCompat.Builder(context, CH_BUBBLE)
+        val b = NotificationCompat.Builder(context, CH_BUBBLE)
             .setSmallIcon(R.drawable.ic_stat_alarm)
             .setContentTitle("まもなくアラーム")
             .setContentText(text)
@@ -118,10 +121,9 @@ object Notifications {
             )
             .setBubbleMetadata(bubble)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .addAction(0, "解除", skipIntent(context, alarmId, at))
             .setTimeoutAfter((at - System.currentTimeMillis() + 30_000).coerceAtLeast(1_000))
-            .build()
-        nm(context).notify(bubbleId(alarmId), n)
+        if (!locked) b.addAction(0, "解除", skipIntent(context, alarmId, at))
+        nm(context).notify(bubbleId(alarmId), b.build())
     }
 
     private fun skipIntent(context: Context, alarmId: Long, at: Long): PendingIntent = PendingIntent.getBroadcast(
@@ -139,20 +141,25 @@ object Notifications {
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
     )
 
-    fun showPre(context: Context, alarmId: Long, at: Long, label: String, soon: Boolean) {
+    fun showPre(context: Context, alarmId: Long, at: Long, label: String, soon: Boolean, lockAt: Long, silent: Boolean = false) {
         val title = if (soon) "まもなく ${AlarmTime.formatHm(at)} のアラーム" else "${AlarmTime.formatHm(at)} にアラーム"
+        val locked = System.currentTimeMillis() >= lockAt
+        val note = if (locked) "もう解除できません" else "${AlarmTime.formatHm(lockAt)} まで解除できます"
         val b = Notification.Builder(context, CH_PRE)
             .setSmallIcon(R.drawable.ic_stat_alarm)
             .setContentTitle(title)
+            .setContentText(listOf(label, note).filter { it.isNotBlank() }.joinToString(" ・ "))
             .setContentIntent(openApp(context))
             .setAutoCancel(true)
+            .setOnlyAlertOnce(silent)
             .setCategory(Notification.CATEGORY_REMINDER)
             .setTimeoutAfter((at - System.currentTimeMillis() + 30_000).coerceAtLeast(1_000))
-            .addAction(Notification.Action.Builder(null, "解除", skipIntent(context, alarmId, at)).build())
-        if (label.isNotBlank()) b.setContentText(label)
-        val n = b.build()
-        nm(context).notify(preId(alarmId), n)
+        if (!locked) b.addAction(Notification.Action.Builder(null, "解除", skipIntent(context, alarmId, at)).build())
+        nm(context).notify(preId(alarmId), b.build())
     }
+
+    fun isPreShown(context: Context, alarmId: Long): Boolean =
+        nm(context).activeNotifications.any { it.id == preId(alarmId) }
 
     fun showPcWarning(context: Context, times: List<Long>, reason: String) {
         val list = times.joinToString("、") { AlarmTime.format(it) }
@@ -170,6 +177,33 @@ object Notifications {
     }
 
     private const val PC_WARN_ID = 900_001
+    private const val RESERVED_ID = 900_002
+
+    fun showReservedNotice(context: Context, run: ClosedRange<LocalDate>, alarmCount: Int) {
+        val days = ReservedDays.rangeText(run)
+        val cancel = PendingIntent.getBroadcast(
+            context, 0,
+            Intent(context, ActionReceiver::class.java)
+                .setAction(ActionReceiver.ACTION_UNRESERVE)
+                .setData(Uri.parse("gpsalarm://unreserve/${run.start}/${run.endInclusive}"))
+                .putExtra(ActionReceiver.EXTRA_FROM, run.start.toString())
+                .putExtra(ActionReceiver.EXTRA_TO, run.endInclusive.toString()),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val text = "$days のアラーム $alarmCount 回を鳴らしません。予定が変わったときは取り消してください。"
+        val n = Notification.Builder(context, CH_PRE)
+            .setSmallIcon(R.drawable.ic_stat_alarm)
+            .setContentTitle("明日からスキップの予約日です")
+            .setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setContentIntent(openApp(context))
+            .setAutoCancel(true)
+            .addAction(Notification.Action.Builder(null, "予約を取り消す", cancel).build())
+            .build()
+        nm(context).notify(RESERVED_ID, n)
+    }
+
+    fun cancelReservedNotice(context: Context) = nm(context).cancel(RESERVED_ID)
 
     fun showInfo(context: Context, alarmId: Long, title: String, text: String) {
         val n = Notification.Builder(context, CH_INFO)

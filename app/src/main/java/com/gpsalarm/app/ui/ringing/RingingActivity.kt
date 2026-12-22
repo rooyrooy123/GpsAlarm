@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -32,6 +33,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,13 +46,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.gpsalarm.app.data.AlarmRepository
 import com.gpsalarm.app.data.Prefs
 import com.gpsalarm.app.ringing.AlarmService
 import com.gpsalarm.app.ringing.Phase
 import com.gpsalarm.app.ringing.RingingStore
 import com.gpsalarm.app.ringing.RingingUiState
 import com.gpsalarm.app.schedule.AlarmTime
-import com.gpsalarm.app.ui.components.DayOffDialog
 import com.gpsalarm.app.ui.components.stopIcon
 import com.gpsalarm.app.ui.theme.AppTheme
 import com.gpsalarm.app.ui.theme.TimeText
@@ -180,28 +182,8 @@ private fun RingScreen(s: RingingUiState, onStop: () -> Unit, onQr: () -> Unit, 
             Phase.IDLE -> Unit
         }
 
-        if (s.phase != Phase.IDLE && s.phase != Phase.CHECKING) {
-            val ctx = LocalContext.current
-            var dayOff by remember { mutableStateOf(Prefs(ctx).dayOffToday()) }
-            var showDayOff by remember { mutableStateOf(false) }
-            Spacer(Modifier.height(16.dp))
-            if (dayOff) {
-                Text("今日は休み", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else {
-                TextButton(onClick = { showDayOff = true }) { Text("今日は休み") }
-            }
-            if (showDayOff) {
-                DayOffDialog(
-                    onConfirm = {
-                        showDayOff = false
-                        dayOff = true
-                        com.gpsalarm.app.data.AlarmRepository.dayOffNow(ctx)
-                    },
-                    onDismiss = { showDayOff = false },
-                    ringing = true,
-                )
-            }
-        }
+        if (s.phase in DAY_OFF_PHASES) DayOffButton()
+
         if (s.env.isNotBlank()) {
             Spacer(Modifier.height(20.dp))
             Text(
@@ -251,6 +233,35 @@ private fun RingingButtons(s: RingingUiState, onStop: () -> Unit, onQr: () -> Un
     }
 }
 
+private val DAY_OFF_PHASES = setOf(Phase.RINGING, Phase.QR_WAIT, Phase.LEAVING, Phase.WATCH)
+
+@Composable
+private fun DayOffButton() {
+    val ctx = LocalContext.current
+    var open by remember { mutableStateOf(false) }
+    Spacer(Modifier.height(16.dp))
+    TextButton(onClick = { open = true }, modifier = Modifier.height(48.dp)) { Text("今日は休み") }
+    if (!open) return
+
+    var rest by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        rest = AlarmRepository.countRestOfToday(ctx) + AlarmRepository.countLockedToday(ctx)
+    }
+    val count = remember { Prefs(ctx).taskCountDayOff }
+    AlertDialog(
+        onDismissRequest = { open = false },
+        title = { Text("今日は休み？") },
+        text = {
+            val others = if (rest > 0) "と、今日このあとの $rest 件" else ""
+            Text("難しめの計算問題を $count 問解くと、このアラーム$others を止めます。")
+        },
+        confirmButton = {
+            TextButton(onClick = { open = false; AlarmService.current?.startDayOffTask() }) { Text("問題を解く") }
+        },
+        dismissButton = { TextButton(onClick = { open = false }) { Text("やめる") } },
+    )
+}
+
 @Composable
 private fun BackToRinging() {
     TextButton(
@@ -272,6 +283,7 @@ private fun TaskPanel(s: RingingUiState, now: Long) {
     var input by remember(s.solved, p) { mutableStateOf("") }
     val left = ((s.deadline - now) / 1000).coerceAtLeast(0)
 
+    if (s.dayOffTask) Text("今日を休みにする", color = MaterialTheme.colorScheme.onSurfaceVariant)
     Text("${s.solved + 1} / ${s.problems.size} 問", style = MaterialTheme.typography.titleMedium)
     Text("手を止めると $left 秒で鳴ります", style = MaterialTheme.typography.bodySmall.withTabular())
     Spacer(Modifier.height(12.dp))

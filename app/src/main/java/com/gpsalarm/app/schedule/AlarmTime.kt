@@ -1,6 +1,7 @@
 package com.gpsalarm.app.schedule
 
 import com.gpsalarm.app.data.Alarm
+import com.gpsalarm.app.data.ReservedDays
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -24,9 +25,10 @@ object AlarmTime {
     fun nextTrigger(alarm: Alarm, nowMs: Long = System.currentTimeMillis()): Long? {
         if (!alarm.enabled) return null
         val skips = alarm.skipSet()
+        val reserved = if (alarm.isOneShot()) emptySet() else ReservedDays.current
         var t = firstAfter(alarm, nowMs) ?: return null
-        repeat(60) {
-            if (t !in skips) return t
+        repeat(400) {
+            if (t !in skips && dateOf(t) !in reserved) return t
             if (alarm.isOneShot()) return null
             t = firstAfter(alarm, t) ?: return null
         }
